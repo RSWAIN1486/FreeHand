@@ -15,6 +15,7 @@ from test_web_workbench import start
 client = wb.client
 chrome_page = e2e.chrome_page
 ROWS = "[...document.querySelectorAll('.pop.models .model-list button')].map(b => b.title)"
+CUSTOM_ID = "document.querySelector('[aria-label=\"Custom model ID (optional)\"]')"
 
 
 @pytest.fixture(autouse=True)
@@ -57,6 +58,35 @@ def click_tool(page, text):
               f".find(b => b.textContent === {json.dumps(text)}).click()")
 
 
+def test_refresh_models_from_a_collapsed_connection(client, chrome_page):
+    cid = conn.add(client, name="oMLX", config={"provider": "openai-chat", "auth": "none", "model": "local-one",
+                                               "api_base": "http://localhost:3000/v1"}, default=True)
+    start(chrome_page, client, wb.create(client))
+    open_models(chrome_page)
+    row = f"document.querySelector('.model-conn[data-connection={json.dumps(cid)}]')"
+    refresh = f"{row}.querySelector('.model-conn-refresh')"
+    before = session.read_settings()["connections"][cid]
+    chrome_page.eval("window.checks = []; (() => { const original = api; api = (path, body) => { "
+                     "if (path === '/api/workbench/connection-models') return new Promise((resolve, reject) => { "
+                     "checks.push({body, resolve, reject}); }); return original(path, body); }; })()")
+    chrome_page.eval(f"{refresh}.click()")
+    chrome_page.wait_for(f"checks.length === 1 && {refresh}.disabled")
+    assert chrome_page.eval(f"{row}.querySelector('[aria-expanded]').getAttribute('aria-expanded')") == "false"
+    assert chrome_page.eval("checks[0].body.id") == cid
+    chrome_page.eval("checks[0].reject(new Error('oMLX unavailable'))")
+    chrome_page.wait_for(f"{row}.querySelector('[role=status]').textContent === 'oMLX unavailable' "
+                         f"&& !{refresh}.disabled")
+    chrome_page.eval(f"{refresh}.click()")
+    chrome_page.wait_for("checks.length === 2")
+    chrome_page.eval("checks[1].resolve({models:['local-one', 'local-new']})")
+    chrome_page.wait_for(f"{row}.querySelector('[role=status]').textContent.includes('2 models found')")
+    assert chrome_page.eval(f"!{row}.classList.contains('open')")
+    assert session.read_settings()["connections"][cid] == before
+    open_connection(chrome_page, cid)
+    assert chrome_page.eval("checks.length") == 2
+    assert rows(chrome_page) == [["local-one", True], ["local-new", False]]
+
+
 def test_typed_and_discovered_names_are_saved_together(client, chrome_page, monkeypatch):
     monkeypatch.setattr(ui, "_fetch_models", lambda cfg: ["svc-a", "svc-b"])
     cid = conn.add(client, name="Hand", config={"provider": "openai-chat", "auth": "none", "model": "hand-typed",
@@ -73,7 +103,7 @@ def test_typed_and_discovered_names_are_saved_together(client, chrome_page, monk
     chrome_page.eval("[...document.querySelectorAll('.model-checklist-row')]"
                      ".find(r => r.querySelector('.model-checklist-name').textContent === 'svc-a')"
                      ".querySelector('input').click()")
-    chrome_page.eval("(() => { const box = document.querySelector('[aria-label=\"Add model ID\"]'); "
+    chrome_page.eval(f"(() => {{ const box = {CUSTOM_ID}; "
                      "box.value = 'hand-new'; box.dispatchEvent(new Event('input', {bubbles:true})); })()")
     click_tool(chrome_page, "Add")
     chrome_page.wait_for("[...document.querySelectorAll('.model-checklist-name')]"
@@ -149,8 +179,7 @@ def test_ticking_keeps_focus_and_scroll(client, chrome_page, monkeypatch):
                      "if (path === '/api/workbench/connection-models') return new Promise((resolve) => { "
                      "window.finishRecheck = () => resolve(original(path, body)); }); "
                      "return original(path, body); }; })()")
-    chrome_page.eval("[...document.querySelectorAll('.connection-check button')]"
-                     ".find(b => b.textContent === 'Refresh models').click()")
+    chrome_page.eval("document.querySelector('.model-conn.open .model-conn-refresh').click()")
     chrome_page.wait_for("typeof window.finishRecheck === 'function'")
     chrome_page.wait_for("document.querySelector('.connection-check-status')?.textContent"
                          ".includes('Checking connection')")
@@ -201,7 +230,7 @@ def test_the_conversation_picker_offers_the_saved_list_and_the_edit(client, chro
     open_models(chrome_page)
     open_connection(chrome_page, cid)
     chrome_page.wait_for("Boolean(document.querySelector('.model-checklist'))")
-    chrome_page.eval("(() => { const box = document.querySelector('[aria-label=\"Add model ID\"]'); "
+    chrome_page.eval(f"(() => {{ const box = {CUSTOM_ID}; "
                      "box.value = 'three'; box.dispatchEvent(new Event('input', {bubbles:true})); })()")
     click_tool(chrome_page, "Add")
     chrome_page.wait_for("[...document.querySelectorAll('.model-checklist-name')]"
@@ -295,7 +324,8 @@ def test_the_models_card_speaks_chinese(client, chrome_page):
                             ".some(b => b.textContent === '保存列表')")
     assert chrome_page.eval("[...document.querySelectorAll('.model-list-tools button')]"
                             ".some(b => b.textContent === '使用服务列表')")
-    assert chrome_page.eval("Boolean(document.querySelector('[aria-label=\"添加模型 ID\"]'))")
+    assert chrome_page.eval("Boolean(document.querySelector('[aria-label=\"自定义模型 ID（可选）\"]'))")
+    assert chrome_page.eval("document.querySelector('.model-conn.open .model-conn-refresh').textContent === '刷新模型'")
     assert chrome_page.eval("[...document.querySelectorAll('.model-checklist-mark')]"
                             ".some(m => m.textContent === '已保存')")
     assert chrome_page.eval("[...document.querySelectorAll('.model-checklist-row input')]"

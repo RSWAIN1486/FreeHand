@@ -128,7 +128,7 @@ add model tools, change messages, or introduce automatic agent workflows.
   custom model names and reasoning effort remain available.
 - Use **Refresh** next to model search to fetch live lists from the connections shown. For a local server such as
   oMLX, this picks up models the running server now advertises. A connection with a saved list keeps using it.
-  In **Settings → Models**, expand a connection and use **Refresh models** to see what its service offers.
+  In **Settings → Models**, use **Refresh models** on the connection's row to see what its service offers.
 - On the new-session page with two or more saved connections, the picker also lists the other connections' models
   in a group under each connection's name. Picking a model there makes that connection the default for new
   conversations everywhere, as Settings' **Make default** does, and uses the picked model for this conversation.
