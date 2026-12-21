@@ -2965,9 +2965,13 @@ def models_scope(cfg: dict[str, Any]) -> str:
 def list_models(cfg: dict[str, Any]) -> list[str]:
     """The models a session with this config can switch to, fetched now (and kept for models_now). Raises
     LookupError (with what to do) without a key."""
+    started = time.time()
     got = _fetch_models(cfg)
+    key = models_key(cfg)
     with _models_lock:
-        _models_seen[models_key(cfg)] = (time.time(), list(got))
+        previous = _models_seen.get(key)
+        if previous is None or started >= previous[0]:
+            _models_seen[key] = (started, list(got))
     return got
 
 
@@ -2983,10 +2987,10 @@ def efforts_text(offered: list[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
 
 
-def models_reply(cfg: dict[str, Any]) -> dict[str, Any]:
+def models_reply(cfg: dict[str, Any], *, refresh: bool = False) -> dict[str, Any]:
     """A model list for the browser (the connection's saved list when it has one), with the reasoning efforts each
     listed model takes at this service."""
-    models = offered_models(cfg)
+    models = offered_models(cfg, refresh=refresh)
     return {"models": models, "current": cfg.get("model"), "models_scope": models_scope(cfg),
             "efforts": {name: session.model_efforts(cfg, name) for name in models if isinstance(name, str)}}
 
@@ -3000,10 +3004,12 @@ def models_now(cfg: dict[str, Any]) -> list[str]:
     return list(hit[1])
 
 
-def offered_models(cfg: dict[str, Any]) -> list[str]:
+def offered_models(cfg: dict[str, Any], *, refresh: bool = False) -> list[str]:
     """The models a picker offers: the connection's saved list when it has one, else discovery now."""
     saved = connections.saved_models(cfg)
-    return list(saved) if saved is not None else models_now(cfg)
+    if saved is not None:
+        return list(saved)
+    return list_models(cfg) if refresh else models_now(cfg)
 
 
 def warm_models(cfg: dict[str, Any]) -> None:

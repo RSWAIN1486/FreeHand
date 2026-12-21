@@ -159,11 +159,21 @@
     updateConnectionChecks();
     return check.promise;
   };
-  const connectionCheckCard = (id, sid, current = () => true, changed = () => {}) => {
+  const connectionCheckText = (check) => {
+    if (!check) return tr("Lists models using the saved address and credentials.",
+      "使用已保存的地址和凭据获取模型列表。");
+    if (check.pending) return tr("Checking connection…", "正在检查连接…");
+    if (check.error) return discoveryMessage(check.error);
+    const count = check.models?.length;
+    return count ? tr(`${count} models found.`, `已获取 ${count} 个模型。`)
+      : tr("No models listed; a model ID can still be entered manually.",
+        "未返回模型，仍可手动填写模型 ID。");
+  };
+  const connectionCheckCard = (id, sid, { current = () => true, changed, showRetry = true } = {}) => {
     const status = el("span", "connection-check-status");
     status.setAttribute("role", "status");
-    const retry = button(tr("Check again", "重新检查"), () => checkConnection(id, sid, true));
-    const node = card(tr("Connection check", "连接检查"), "", retry);
+    const retry = showRetry ? button(tr("Check again", "重新检查"), () => checkConnection(id, sid, true)) : null;
+    const node = card(tr("Connection check", "连接检查"), "", ...(retry ? [retry] : []));
     node.classList.add("connection-check");
     node.dataset.connectionCheck = id;
     node.querySelector(".what").append(status);
@@ -172,15 +182,13 @@
       node.hidden = !current();
       if (node.hidden) return;
       const check = connectionChecks.get(id);
-      retry.disabled = Boolean(check?.pending);
-      retry.textContent = check ? tr("Check again", "重新检查") : tr("Check connection", "检查连接");
-      status.textContent = !check ? tr("Lists models using the saved address and credentials.",
-        "使用已保存的地址和凭据获取模型列表。") : tr("Saved · ", "已保存 · ") + (check.pending
-        ? tr("Checking connection…", "正在检查连接…") : check.error ? discoveryMessage(check.error)
-          : check.models?.length ? tr(`${check.models.length} models found.`, `已获取 ${check.models.length} 个模型。`)
-            : tr("No models listed; a model ID can still be entered manually.", "未返回模型，仍可手动填写模型 ID。"));
+      if (retry) {
+        retry.disabled = Boolean(check?.pending);
+        retry.textContent = check ? tr("Check again", "重新检查") : tr("Check connection", "检查连接");
+      }
+      status.textContent = (check ? tr("Saved · ", "已保存 · ") : "") + connectionCheckText(check);
       if (active(node) && (rendered !== check || pending !== check?.pending)) {
-        rendered = check; pending = check?.pending; changed(check);
+        rendered = check; pending = check?.pending; changed?.(check);
       }
     };
     node.updateCheck();
@@ -1369,21 +1377,23 @@
         const open = modelsView.open === p.id;
         const line = el("div", "card svc model-conn");
         line.dataset.connection = p.id;
-        line.tabIndex = 0;
-        line.setAttribute("role", "button");
-        line.setAttribute("aria-expanded", String(open));
+        line.dataset.connectionCheck = p.id;
         const [tone, said] = state(p), what = el("div", "what"), sub = el("span", "svc-line");
         what.append(el("b", "raw", p.name));
         const shown = el("span", "svc-detail", nameOf(modelOf(p)));
         shown.title = modelOf(p);
         sub.append(shown, el("span", `state ${tone}`, said));
         what.append(sub);
+        const status = el("span", "model-conn-status");
+        status.setAttribute("role", "status");
+        what.append(status);
         line.append(mark(p), what);
+        const controls = el("div", "model-conn-controls");
         if (isDefault) {
           const badge = el("span", "svc-default");
           badge.append(icon("check"), el("span", "", tr("Default", "默认")));
           badge.title = tr("New conversations use this connection", "新会话使用这个连接");
-          line.append(badge);
+          controls.append(badge);
         } else {
           const use = button(tr("Make default", "设为默认"), async () => {
             await post("connection", { id: p.id, operation: "activate" });
@@ -1393,26 +1403,43 @@
             toast(tr(`New conversations will use ${p.name}`, `新会话将使用 ${p.name}`));
           });
           use.classList.add("reveal");
-          line.append(use);
+          controls.append(use);
         }
+        const refresh = el("button", "btn model-conn-refresh", tr("Refresh models", "刷新模型"));
+        refresh.type = "button";
+        refresh.setAttribute("aria-label", tr(`Refresh models for ${p.name}`, `刷新 ${p.name} 的模型`));
+        refresh.addEventListener("click", () => { void checkConnection(p.id, sid, true); });
+        let editingKey = false;
+        line.updateCheck = () => {
+          const check = connectionChecks.get(p.id);
+          refresh.disabled = editingKey || Boolean(check?.pending);
+          status.textContent = !open && check ? connectionCheckText(check) : "";
+        };
+        if (open && p.credential?.ready && !connectionChecks.has(p.id)) checkConnection(p.id, sid);
+        line.updateCheck();
+        const toggle = el("button", "icon model-conn-toggle");
+        toggle.type = "button";
+        toggle.setAttribute("aria-expanded", String(open));
+        toggle.setAttribute("aria-label", tr(`Connection details for ${p.name}`, `${p.name} 的连接详情`));
         const chevron = icon("down");
         chevron.classList.add("chevron");
-        line.append(chevron);
-        const toggleOpen = (event) => {
-          if (event.target.closest("button")) return;
+        toggle.append(chevron);
+        controls.append(refresh, toggle);
+        line.append(controls);
+        line.addEventListener("click", (event) => {
+          const clicked = event.target.closest("button");
+          if (clicked && clicked !== toggle) return;
+          const restoreFocus = document.activeElement === toggle;
           modelsView.open = open ? null : p.id; modelsView.replacing = false; draw();
-        };
-        line.addEventListener("click", toggleOpen);
-        line.addEventListener("keydown", (event) => {
-          if (event.target === line && (event.key === "Enter" || event.key === " ")) {
-            event.preventDefault(); toggleOpen(event);
+          if (restoreFocus) {
+            body.querySelector(`.model-conn[data-connection="${CSS.escape(p.id)}"] .model-conn-toggle`)?.focus();
           }
         });
         if (!open) return [line];
         line.classList.add("open");
-        return [line, ...details(p, isDefault)];
+        return [line, ...details(p, isDefault, () => { editingKey = true; line.updateCheck(); })];
       };
-      const details = (p, isDefault) => {
+      const details = (p, isDefault, onKeyEdit) => {
         const rows = [];
         const sub = (title, detail, ...controls) => { const c = card(title, detail, ...controls);
           c.classList.add("conn-sub"); return c; };
@@ -1462,7 +1489,7 @@
         };
         let editingKey = false;
         const keyCard = keyRow();
-        keyCard.addEventListener("input", () => { editingKey = true; checkCard.updateCheck(); });
+        keyCard.addEventListener("input", () => { editingKey = true; onKeyEdit(); checkCard.updateCheck(); });
         rows.push(keyCard);
         // the model, from what the service lists; any other ID can still be typed
         const currentModel = p.config.model || "";
@@ -1520,8 +1547,9 @@
         const modelFilter = textBox("", "search", tr("Filter models", "筛选模型"));
         modelFilter.setAttribute("aria-label", tr("Filter models", "筛选模型"));
         modelFilter.hidden = true;
-        const addBox = textBox("", "text", tr("Add model ID", "添加模型 ID"));
-        addBox.setAttribute("aria-label", tr("Add model ID", "添加模型 ID"));
+        const customIdLabel = tr("Custom model ID (optional)", "自定义模型 ID（可选）");
+        const addBox = textBox("", "text", customIdLabel);
+        addBox.setAttribute("aria-label", customIdLabel);
         const checklist = el("div", "model-checklist");
         const modelListDraft = () => {
           let draft = modelListDrafts.get(p.id);
@@ -1660,11 +1688,12 @@
           }
           if (!check?.pending) drawModelsList();   // a pending re-check must not rebuild under a ticking finger
         };
-        const checkCard = connectionCheckCard(p.id, sid, () => !editingKey, updateModels);
+        const checkCard = connectionCheckCard(p.id, sid, {
+          current: () => !editingKey, changed: updateModels, showRetry: false,
+        });
         checkCard.classList.add("conn-sub");
         rows.push(checkCard);
         rows.push(modelsCard);
-        if (p.credential?.ready && !connectionChecks.has(p.id)) checkConnection(p.id, sid);
         // effort in three steps, with the model's own default first
         const efforts = [["", tr("Default", "默认")], ["low", tr("Low", "低")], ["medium", tr("Medium", "中")],
           ["high", tr("High", "高")]];
@@ -2318,7 +2347,7 @@
         tr("From this saved connection. You can also type a custom ID below.", "来自当前编辑的已保存连接，也可以在下方填写自定义 ID。"),
         choices);
       const checkCard = profile?.id ? connectionCheckCard(profile.id, view.session,
-        () => !saving && connectionState() === savedConnection) : null;
+        { current: () => !saving && connectionState() === savedConnection }) : null;
       const forgetChoices = () => { available.remove(); checkCard?.updateCheck(); };
       for (const node of [provider, authentication, fields.api_base, fields.api_key_env, fields.gateway, key]) {
         node.addEventListener("input", forgetChoices);

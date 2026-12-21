@@ -86,6 +86,34 @@ def clean(page):
     assert not page.console_errors, page.console_errors
 
 
+def test_refresh_models_updates_active_and_grouped_connections(client, chrome_page, monkeypatch):
+    page = chrome_page
+    cloud = connections.add(client, "Cloud", {"provider": "openai-chat", "auth": "none",
+                                               "api_base": A_BASE, "model": "cloud-one"}, default=True)
+    local = connections.add(client, "oMLX", {"provider": "openai-chat", "auth": "none",
+                                             "api_base": "http://localhost:3000/v1", "model": "local-one"})
+    lists = {cloud: ["cloud-one"], local: ["local-one"]}
+
+    def fetch(cfg):
+        return lists[cfg["connection_id"]]
+
+    monkeypatch.setattr(ui, "_fetch_models", fetch)
+    start(page, client, wb.create(client))
+    new_page(page)
+    assert mp.picker(page) == ["cloud-one"]
+    page.wait_for(f"Boolean(document.querySelector('[data-connection=\"{local}\"][title=local-one]'))")
+    lists[local] = ["local-one", "local-new"]
+    lists[cloud] = ["cloud-one", "cloud-new"]
+    page.eval("document.querySelector('.model-refresh').click()")
+    page.wait_for("Boolean(document.querySelector('.model-list [title=cloud-new]'))")
+    page.wait_for(f"Boolean(document.querySelector('[data-connection=\"{local}\"][title=local-new]'))")
+    page.wait_for("!document.querySelector('.model-refresh').disabled")
+    assert page.eval("document.activeElement.matches('.model-toolbar input')")
+    choose_group(page, local, "local-new")
+    assert page.eval("modelNow()") == "local-new"
+    clean(page)
+
+
 def test_groups_appear_only_on_the_new_session_page_with_two_or_more_connections(client, chrome_page, monkeypatch):
     page = chrome_page
     a, b, c = services(client, monkeypatch)

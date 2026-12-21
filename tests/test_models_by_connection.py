@@ -48,6 +48,38 @@ def test_unknown_connection_id_is_a_404(client):
     assert got["error"] == "Connection not found."
 
 
+def test_refresh_bypasses_discovery_cache_for_each_picker_route(client, monkeypatch):
+    a, b = two_connections(client)
+    sid = wb.create(client)
+    lists = {a: ["claude"], b: ["deepseek"]}
+    calls = []
+
+    def fetch(cfg):
+        cid = cfg["connection_id"]
+        calls.append(cid)
+        return lists[cid]
+
+    monkeypatch.setattr(ui, "_fetch_models", fetch)
+    grouped = f"/api/models?connection={b}"
+    paths = [("/api/models", "?refresh=1", a), (grouped, "&refresh=1", b),
+             (f"/api/sessions/{sid}/models", "?refresh=1", a)]
+    for path, refresh, cid in paths:
+        initial = client.request(path)[1]
+        lists[cid] = [*lists[cid], f"added-{len(lists[cid])}"]
+        assert client.request(path)[1] == initial
+        count = len(calls)
+        status, updated = client.request(path + refresh)
+        assert status == 200 and updated["models"] == lists[cid]
+        assert updated["models_scope"] == initial["models_scope"]
+        assert client.request(path)[1] == updated
+        assert calls[count:] == [cid]
+
+    assert wb.post(client, "connection", operation="models", id=b, models=["personal"])[0] == 200
+    before = calls[:]
+    assert client.request(grouped + "&refresh=1")[1]["models"] == ["personal"]
+    assert calls == before
+
+
 def test_the_active_connections_gateway_and_defaults_do_not_leak(client, monkeypatch):
     # the active (legacy "current") connection carries a gateway and model overrides
     session.save_setting("gateway", {"api_base": "https://gateway.example/v1", "api_key_env": "GW_KEY"})

@@ -135,10 +135,12 @@ const withCwd = (path) => view.cwd === undefined ? path
 // The other saved connections' model lists are fetched with fetch rather than api(): the panel's group requests
 // must not be mistaken for the default list's (an upstream picker test holds every /api/models request it sees).
 // Errors surface as the server's message, shown inline in the connection's group.
-const fetchConnectionModels = async (id) => {
+const fetchConnectionModels = async (id, refresh) => {
   let response;
   try {
-    response = await fetch(withCwd(`/api/models?connection=${encodeURIComponent(id)}`));
+    const query = new URLSearchParams({ connection: id });
+    if (refresh) query.set("refresh", "1");
+    response = await fetch(withCwd(`/api/models?${query}`));
   } catch {
     throw Object.assign(new Error(GONE), { code: "gone" });
   }
@@ -4233,8 +4235,11 @@ const chooseNext = (key, value, scope) => {
 // One panel from the chip, as model pickers go: a search, the models, and the reasoning effort under them. It opens
 // at once with the list fetched last (the server keeps it too: a gateway's takes seconds), and a fresh list, fetched
 // as it opens, takes its place.
-const fetchModels = () => (view.session ? api(at("models"))
-  : api(withCwd("/api/models")).then((got) => ({ ...got, current: nextModel().model })));
+const fetchModels = (refresh) => {
+  const path = view.session ? at("models") : "/api/models";
+  const url = refresh ? path + "?refresh=1" : path;
+  return api(view.session ? url : withCwd(url));
+};
 
 const modelsScope = () => (view.session ? view.state : view.overview)?.models_scope;
 const modelsContext = () => JSON.stringify([view.session, modelsScope()]);
@@ -4250,13 +4255,13 @@ function syncModels() {
   return true;
 }
 
-function prefetchModels() {
+function prefetchModels(refresh = false) {
   syncModels();
-  if (view.modelsLoading) return view.modelsLoading;
+  if (view.modelsLoading && !refresh) return view.modelsLoading;
   const context = view.modelsContext, scope = modelsScope();
   // A response can arrive after switching away and back; only this context's latest request may fill its list.
   const current = () => view.modelsLoading === loading && modelsContext() === context;
-  const loading = fetchModels()
+  const loading = fetchModels(refresh)
     .then((got) => {
       if (!current()) return;
       if (got.models_scope && got.models_scope !== scope) {
@@ -4267,7 +4272,11 @@ function prefetchModels() {
       view.modelEfforts = got.efforts || {};
       view.modelsError = null;
     })
-    .catch((err) => { if (current() && !view.models) view.modelsError = err.message; })
+    .catch((err) => {
+      if (!current()) return;
+      if (!view.models) view.modelsError = err.message;
+      if (refresh) return err;
+    })
     .finally(() => { if (view.modelsLoading === loading) view.modelsLoading = null; });
   view.modelsLoading = loading;
   return loading;
@@ -4364,6 +4373,8 @@ function pickModelAndEffort() {
   list.setAttribute("aria-label", "Models");
   const groups = el("div", "model-groups");        // appended (role, label and all) only when there are groups
   groups.id = "model-groups";
+  const context = modelsContext();
+  const currentPicker = () => pop.isConnected && modelsContext() === context;
   let shown = [], at = -1, lastQuery = null, seq = 0;
   let groupOrder = [];                                // the other saved connections, in the overview's order
   const groupData = new Map();                        // connection id -> what its group shows, once it answered
@@ -4481,6 +4492,7 @@ function pickModelAndEffort() {
           return modelRow(name, listed.has(name), connection, index);
         }));
         if (!data.models.length && !q) group.append(el("p", "empty", "This connection lists no models."));
+        if (data.message) group.append(el("p", "empty", data.message));
       }
       if (!group.childElementCount) return;              // the search filtered the group out, heading included
       const heading = el("h3", "model-heading", connection.name);
@@ -4547,7 +4559,14 @@ function pickModelAndEffort() {
     }
     efforts.append(row);
   }
-  pop.append(search, list, efforts);
+  const toolbar = el("div", "model-toolbar");
+  const refresh = el("button", "model-refresh");
+  refresh.type = "button";
+  refresh.title = "Refresh models";
+  refresh.setAttribute("aria-label", "Refresh models");
+  refresh.append(icon("refresh"), el("span", "", "Refresh"));
+  toolbar.append(search, refresh);
+  pop.append(toolbar, list, efforts);
   const place = () => {
     const box = anchor.getBoundingClientRect();
     const room = Math.max(box.top, innerHeight - box.bottom) - 16;
@@ -4573,64 +4592,76 @@ function pickModelAndEffort() {
   place();
   search.focus({ preventScroll: true });
   watchMenu(pop, anchor);
-  prefetchModels().then(() => { if (pop.isConnected) { draw(); place(); } });
-  if (!view.session) {
-    // The other saved connections' models, one request per connection so a slow one does not hold the others
-    // back — the default list's own request included. Only this panel's latest answers are drawn (guarded like
-    // prefetchModels is), so an answer arriving after the panel was closed or reopened, or after the context
-    // changed, is dropped.
-    const context = modelsContext();
-    const loadGroups = async () => {
-      const current = () => pop.isConnected && modelsContext() === context;
-      const appendGroups = () => {
-        groups.setAttribute("role", "listbox");
-        groups.setAttribute("aria-label", "Other connections' models");
-        pop.insertBefore(groups, efforts);
-        search.setAttribute("aria-controls", "model-list model-groups");
-      };
-      let overview;
-      try {
-        overview = await api("/api/workbench/connections");
-      } catch (err) {
-        if (current()) {
-          appendGroups();
-          groups.append(el("p", "empty", err.message));
-          place();
-        }
-        return;
-      }
-      if (!current()) return;
-      // Every overview item is a real connection (Settings' "Your connections" lists them all, the legacy
-      // "current" profile included); only the active one is already the default list above.
-      const others = (overview.items || []).filter((item) => item.id !== overview.active);
-      if (!others.length) return;                     // one connection: the panel is exactly as before
-      groupOrder = others;
-      others.forEach((connection) => {
-        // Without credentials its list cannot be fetched — except an OpenAI-compatible service, which lists
-        // without a key (the same rule ui._fetch_models uses; its route error, if any, shows inline).
-        const canList = connection.credential?.ready || connection.config.provider === "openai-chat";
-        groupData.set(connection.id, canList ? { state: "loading" } : { state: "setup", seq: seq++ });
-      });
-      appendGroups();
-      draw();
-      place();
-      others.forEach((connection) => {
-        if (groupData.get(connection.id).state !== "loading") return;
-        const own = () => current() && groupData.get(connection.id)?.state === "loading";
-        fetchConnectionModels(connection.id).then((got) => {
-          if (!own()) return;
-          groupData.set(connection.id, { state: "ready", models: got.models || [], current: got.current,
-                                         seq: seq++ });
-          draw();                                      // the layout is fixed: answers only fill their group's rows
-        }).catch((err) => {
-          if (!own()) return;
-          groupData.set(connection.id, { state: "error", message: err.message, seq: seq++ });
-          draw();
-        });
-      });
+  const drawCurrent = () => { if (currentPicker()) { draw(); place(); } };
+  prefetchModels().then(drawCurrent);
+  const loadGroup = async (connection, refresh) => {
+    const data = groupData.get(connection.id);
+    if (data.state === "setup") return;
+    const request = { ...data };
+    groupData.set(connection.id, request);
+    const own = () => currentPicker() && groupData.get(connection.id) === request;
+    try {
+      const got = await fetchConnectionModels(connection.id, refresh);
+      if (!own()) return;
+      groupData.set(connection.id, { state: "ready", models: got.models || [], current: got.current,
+                                     seq: data.seq ?? seq++ });
+    } catch (err) {
+      if (!own()) return;
+      groupData.set(connection.id, { ...data, state: data.models ? "ready" : "error", message: err.message,
+                                     seq: data.seq ?? seq++ });
+    }
+    draw();
+  };
+  const loadGroups = async () => {
+    const appendGroups = () => {
+      groups.setAttribute("role", "listbox");
+      groups.setAttribute("aria-label", "Other connections' models");
+      pop.insertBefore(groups, efforts);
+      search.setAttribute("aria-controls", "model-list model-groups");
     };
-    loadGroups();
-  }
+    let overview;
+    try {
+      overview = await api("/api/workbench/connections");
+    } catch (err) {
+      if (currentPicker()) {
+        appendGroups();
+        groups.append(el("p", "empty", err.message));
+        place();
+      }
+      return;
+    }
+    if (!currentPicker()) return;
+    groupOrder = (overview.items || []).filter((item) => item.id !== overview.active);
+    if (!groupOrder.length) return;
+    groupOrder.forEach((connection) => {
+      // An OpenAI-compatible endpoint can also list models without a key, as ui._fetch_models allows.
+      const canList = connection.credential?.ready || connection.config.provider === "openai-chat";
+      groupData.set(connection.id, canList ? { state: "loading" } : { state: "setup", seq: seq++ });
+    });
+    appendGroups();
+    drawCurrent();
+    groupOrder.forEach((connection) => loadGroup(connection, false));
+  };
+  const groupsReady = view.session ? Promise.resolve() : loadGroups();
+  refresh.addEventListener("click", async () => {
+    if (refresh.disabled) return;
+    search.focus({ preventScroll: true });
+    refresh.disabled = true;
+    refresh.setAttribute("aria-busy", "true");
+    const activeList = prefetchModels(true).then((err) => {
+      if (err && currentPicker() && view.models) toast(err.message);
+      drawCurrent();
+    });
+    const otherLists = groupsReady.then(() => {
+      if (currentPicker()) return Promise.all(groupOrder.map((connection) => loadGroup(connection, true)));
+    });
+    try {
+      await Promise.all([activeList, otherLists]);
+    } finally {
+      refresh.disabled = false;
+      refresh.removeAttribute("aria-busy");
+    }
+  });
 }
 
 function pickEffort(anchor) {
