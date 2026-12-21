@@ -159,7 +159,7 @@
     updateConnectionChecks();
     return check.promise;
   };
-  const connectionCheckCard = (id, sid, current = () => true, changed = () => {}) => {
+  const connectionCheckCard = (id, sid, current = () => true, changed = () => {}, refreshLabel = "") => {
     const status = el("span", "connection-check-status");
     status.setAttribute("role", "status");
     const retry = button(tr("Check again", "重新检查"), () => checkConnection(id, sid, true));
@@ -173,7 +173,7 @@
       if (node.hidden) return;
       const check = connectionChecks.get(id);
       retry.disabled = Boolean(check?.pending);
-      retry.textContent = check ? tr("Check again", "重新检查") : tr("Check connection", "检查连接");
+      retry.textContent = refreshLabel || (check ? tr("Check again", "重新检查") : tr("Check connection", "检查连接"));
       status.textContent = !check ? tr("Lists models using the saved address and credentials.",
         "使用已保存的地址和凭据获取模型列表。") : tr("Saved · ", "已保存 · ") + (check.pending
         ? tr("Checking connection…", "正在检查连接…") : check.error ? discoveryMessage(check.error)
@@ -1660,7 +1660,8 @@
           }
           if (!check?.pending) drawModelsList();   // a pending re-check must not rebuild under a ticking finger
         };
-        const checkCard = connectionCheckCard(p.id, sid, () => !editingKey, updateModels);
+        const checkCard = connectionCheckCard(p.id, sid, () => !editingKey, updateModels,
+          tr("Refresh models", "刷新模型"));
         checkCard.classList.add("conn-sub");
         rows.push(checkCard);
         rows.push(modelsCard);

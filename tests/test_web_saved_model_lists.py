@@ -150,7 +150,7 @@ def test_ticking_keeps_focus_and_scroll(client, chrome_page, monkeypatch):
                      "window.finishRecheck = () => resolve(original(path, body)); }); "
                      "return original(path, body); }; })()")
     chrome_page.eval("[...document.querySelectorAll('.connection-check button')]"
-                     ".find(b => b.textContent === 'Check again').click()")
+                     ".find(b => b.textContent === 'Refresh models').click()")
     chrome_page.wait_for("typeof window.finishRecheck === 'function'")
     chrome_page.wait_for("document.querySelector('.connection-check-status')?.textContent"
                          ".includes('Checking connection')")

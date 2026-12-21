@@ -874,7 +874,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 cfg = session.new_config(hub.location(query) or hub.cwd, interactive=True)
             try:
-                self.json(ui.models_reply(cfg))
+                self.json(ui.models_reply(cfg, refresh=query.get("refresh") == "1"))
             except Exception as exc:  # noqa: BLE001  (no key, no network, a service without a model list)
                 code, message = connections.discovery_error(exc)
                 raise ApiError(502, message, code="discovery_" + code) from None
@@ -991,7 +991,7 @@ class Handler(BaseHTTPRequestHandler):
             c = hub.controller(parts[2])
             try:
                 cfg = c.agent.cfg.copy()
-                self.json(ui.models_reply(cfg))
+                self.json(ui.models_reply(cfg, refresh=query.get("refresh") == "1"))
             except Exception as exc:  # noqa: BLE001  (no key, no network, a service without a model list)
                 code, message = connections.discovery_error(exc)
                 raise ApiError(502, message, code="discovery_" + code) from None

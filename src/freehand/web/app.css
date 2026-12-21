@@ -658,6 +658,11 @@ code.math.display.m-src { display: block; text-align: left; padding: 8px 12px; b
 .pop.branches-menu .empty { color: var(--muted); font-size: 13px; padding: 10px; margin: 0; }
 /* the model chip's panel: a search, the models, the effort */
 .pop.models { width: min(340px, calc(100vw - 16px)); padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+.pop.models .model-toolbar { display: flex; gap: 4px; }
+.pop.models .model-toolbar input { min-width: 0; flex: 1; }
+.pop.models .model-refresh { flex: none; gap: 5px; width: auto; padding: 0 8px; color: var(--muted); }
+.pop.models .model-refresh .i { width: 14px; height: 14px; }
+.pop.models .model-refresh[aria-busy="true"] { opacity: .55; cursor: wait; }
 .pop.models input { width: 100%; padding: 7px 10px; border: 1px solid var(--hair); border-radius: 7px;
                     background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; outline: none; }
 .pop.models input:focus { border-color: var(--muted); box-shadow: var(--ring); }
